@@ -1,0 +1,23 @@
+# Release manifest for chock 1.3.0 (org-plan plan/release-1.3.0.md, release train R-8). Each commit is the head of its
+# repo's main, read by the orchestrator on 2026-12-01:
+# - E chock#425 merge (1.3.0 version bump #423 plus the surfaces docs fix);
+# - C chock-catalog#385 merge (.framework-ref = E, VERSION 1.3.0, agentseam 0.5.0);
+# - P the plugins publish of C + E: generated_from.yaml = C + E; "OK: every plugin repo is published and verified";
+# - S chock-site#115, #116 and #117 (CI e2e cache fix; .framework-ref = E, .catalog-ref = C, version 1.3.0, agentseam snapshot = A);
+# - Q chock-quickstart#25 and X chock-example#28: the README pins E, compiled policies synced with E (owner R2);
+# - A agentseam main e7f65a0 (#260): version 0.5.0, which chock pins since chock#419; the v0.5.0 tag commit 226bde1 has red CI from the stale codex_cli row (R13-18), which #260 re-witnessed.
+# The owner commits it to chock-release as releases/1.3.0.yaml with owner-release.ps1 -Step R4 -Version 1.3.0.
+version: 1.3.0
+repos:
+  chock:                 {commit: "cd5ab4b5459588a51175b062f9fa6e50138e1d58"}
+  chock-catalog:         {commit: "1509086e5bee4e5704c789ef97250af5825999ff"}
+  chock-claude-plugins:  {commit: "102c39ca63880b645569917299da508a37175e75"}
+  chock-cursor-plugins:  {commit: "c6d2ae5204bc9cad395a8b59495bb7249edb8142"}
+  chock-codex-plugins:   {commit: "9e831c80a27529b1c42cf4db2d69316182e7b9df"}
+  chock-copilot-plugins: {commit: "efdfdd33d132c6fe5b7e983066b31ecffede6e87"}
+  chock-devin-plugins:   {commit: "663b320933e5eaf6c34775e7b0d430e0de06e784"}
+  chock-site:            {commit: "56f683b8c2f7031c38e7ca39e207e1543b1402cc"}
+  chock-quickstart:      {commit: "5e5af9bab441fdaaddf7e893e9d25dc8ca498c05"}
+  chock-example:         {commit: "4ea26aaa8d3cdc54a7f6612252211813e6738322"}
+inputs:
+  agentseam:             {commit: "e7f65a0da835576f1b3f302bf561eafc9c9a8849"}   # agentseam main after #260 (version 0.5.0, codex_cli re-witnessed); not tagged
