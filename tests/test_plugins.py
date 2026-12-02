@@ -431,3 +431,22 @@ def test_a_failing_repo_block_stays_with_its_repo():
     assert code == 1
     assert blocks(out) == list(check.PLUGINS)
     assert out.splitlines()[-1].startswith("FAILED: chock-claude-plugins")
+
+
+def test_an_unexpected_exception_in_one_repo_is_reported_and_the_others_finish(monkeypatch):
+    real = plugins.Plugins.verify_job
+
+    def verify_job(self, repo, run):
+        if repo == "chock-cursor-plugins":
+            raise ValueError("boom")
+        return real(self, repo, run)
+
+    monkeypatch.setattr(plugins.Plugins, "verify_job", verify_job)
+    gh = FakeGitHub()
+    code, out = run_publish(gh)
+    assert code == 1
+    assert "REFUSED: chock-cursor-plugins: unexpected ValueError: boom" in out
+    assert out.splitlines()[-1].startswith("FAILED: chock-cursor-plugins;")
+    for repo in check.PLUGINS:
+        assert (f"{repo}: in sync" in out) == (repo != "chock-cursor-plugins")
+    assert blocks(out) == list(check.PLUGINS)

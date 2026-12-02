@@ -251,6 +251,9 @@ class Plugins:
         except Refused as exc:
             out(f"REFUSED: {exc}")
             return buf.getvalue(), False
+        except Exception as exc:  # one repo's surprise must not lose the other repos' blocks or the FAILED line
+            out(f"REFUSED: {repo}: unexpected {type(exc).__name__}: {exc}")
+            return buf.getvalue(), False
         return buf.getvalue(), True
 
     def publish(self) -> int:
