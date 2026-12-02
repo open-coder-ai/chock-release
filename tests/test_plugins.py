@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
 import urllib.parse
 
 import pytest
@@ -53,8 +54,26 @@ class FakeGitHub(check.GitHub):
         self.dispatched: list[tuple[str, str, dict]] = []
         self.errors: dict[str, str] = {}
         self.next_id = 1000
+        # publish runs the repos on threads: the fake's state is guarded, and a repo can be told to wait
+        # until another repo's provenance has been read, so the repos finish out of order.
+        self.lock = threading.RLock()
+        self.wait_for: dict[str, threading.Event] = {}  # repo -> event its provenance read waits on
+        self.read_provenance: dict[str, threading.Event] = {r: threading.Event() for r in check.PLUGINS}
+        self.finished: list[str] = []
 
     def get(self, path: str):
+        prefix = f"/repos/{check.OWNER}/"
+        repo, _, rest = path[len(prefix) :].partition("/")
+        if rest.startswith("contents/generated_from.yaml"):
+            if repo in self.wait_for:
+                assert self.wait_for[repo].wait(30), f"{repo} was never released"
+            with self.lock:
+                self.finished.append(repo)
+            self.read_provenance[repo].set()
+        with self.lock:
+            return self._get(path)
+
+    def _get(self, path: str):
         for prefix, msg in self.errors.items():
             if path.startswith(prefix):
                 raise check.GitHubError(msg)
@@ -92,6 +111,10 @@ class FakeGitHub(check.GitHub):
         raise AssertionError(f"unexpected GET {path}")
 
     def send(self, method: str, path: str, body: dict):
+        with self.lock:
+            return self._send(method, path, body)
+
+    def _send(self, method: str, path: str, body: dict):
         assert method == "POST"
         prefix = f"/repos/{check.OWNER}/"
         repo, _, rest = path[len(prefix) :].partition("/")
@@ -142,11 +165,11 @@ def test_real_run_publishes_verifies_and_prints_each_head():
     code, out = run_publish(gh)
     assert code == 0, out
     publishes = [d for d in gh.dispatched if d[1] == "publish.yml"]
-    assert [d[0] for d in publishes] == list(check.PLUGINS)
+    assert sorted(d[0] for d in publishes) == sorted(check.PLUGINS)  # the repos run at once: no fixed order
     for _, _, body in publishes:
         assert body == {"ref": "main", "inputs": {"catalog_ref": CATALOG, "framework_ref": "auto", "dry_run": "false"}}
     verifies = [d for d in gh.dispatched if d[1] == "generated-only.yml"]
-    assert [d[0] for d in verifies] == list(check.PLUGINS)
+    assert sorted(d[0] for d in verifies) == sorted(check.PLUGINS)
     assert all(body == {"ref": "main"} for _, _, body in verifies)
     # publish before verify, per repo
     order = [(r, w) for r, w, _ in gh.dispatched if r == "chock-codex-plugins"]
@@ -351,3 +374,79 @@ def test_refuses_an_engine_that_does_not_pin_agentseam_with_equals():
     code, out = run_publish(gh)
     assert code == 1 and "not agentseam==<version>" in out
     assert gh.dispatched == []
+
+
+def blocks(out: str) -> list[str]:
+    """The repo each output line belongs to, one entry per run of consecutive lines of the same repo."""
+    seen: list[str] = []
+    for line in out.splitlines():
+        repo = line.removeprefix("REFUSED: ").split(":", 1)[0]
+        if repo in check.PLUGINS and (not seen or seen[-1] != repo):
+            seen.append(repo)
+    return seen
+
+
+def test_two_repos_fail_and_three_pass():
+    gh = FakeGitHub()
+    gh.conclusion[("chock-cursor-plugins", "publish.yml")] = "failure"
+    gh.conclusion[("chock-devin-plugins", "publish.yml")] = "cancelled"
+    code, out = run_publish(gh)
+    assert code == 1
+    assert "FAILED: chock-cursor-plugins, chock-devin-plugins; the others are done." in out
+    assert out.count("REFUSED") == 2
+    verified = {r for r, w, _ in gh.dispatched if w == "generated-only.yml"}
+    assert verified == {"chock-claude-plugins", "chock-codex-plugins", "chock-copilot-plugins"}
+    for repo in ("chock-cursor-plugins", "chock-devin-plugins"):
+        assert (repo, "generated-only.yml") not in [(r, w) for r, w, _ in gh.dispatched]
+        assert f"{repo}: in sync" not in out
+    for repo in ("chock-claude-plugins", "chock-codex-plugins", "chock-copilot-plugins"):
+        assert f"{repo}: in sync" in out
+    assert "OK: every plugin repo" not in out
+
+
+def test_output_order_is_stable_when_the_repos_finish_out_of_order():
+    gh = FakeGitHub()
+    # The first repo may not read its provenance until the last four have read theirs: it finishes last.
+    gh.wait_for["chock-claude-plugins"] = threading.Event()
+    waiters = [gh.read_provenance[r] for r in check.PLUGINS[1:]]
+
+    def release() -> None:
+        for event in waiters:
+            assert event.wait(30)
+        gh.wait_for["chock-claude-plugins"].set()
+
+    releaser = threading.Thread(target=release)
+    releaser.start()
+    code, out = run_publish(gh)
+    releaser.join()
+    assert code == 0, out
+    assert gh.finished[-1] == "chock-claude-plugins"  # it really finished last
+    assert blocks(out) == list(check.PLUGINS)  # and still printed first, one unbroken block per repo
+
+
+def test_a_failing_repo_block_stays_with_its_repo():
+    gh = FakeGitHub()
+    gh.conclusion[("chock-claude-plugins", "publish.yml")] = "failure"
+    code, out = run_publish(gh)
+    assert code == 1
+    assert blocks(out) == list(check.PLUGINS)
+    assert out.splitlines()[-1].startswith("FAILED: chock-claude-plugins")
+
+
+def test_an_unexpected_exception_in_one_repo_is_reported_and_the_others_finish(monkeypatch):
+    real = plugins.Plugins.verify_job
+
+    def verify_job(self, repo, run):
+        if repo == "chock-cursor-plugins":
+            raise ValueError("boom")
+        return real(self, repo, run)
+
+    monkeypatch.setattr(plugins.Plugins, "verify_job", verify_job)
+    gh = FakeGitHub()
+    code, out = run_publish(gh)
+    assert code == 1
+    assert "REFUSED: chock-cursor-plugins: unexpected ValueError: boom" in out
+    assert out.splitlines()[-1].startswith("FAILED: chock-cursor-plugins;")
+    for repo in check.PLUGINS:
+        assert (f"{repo}: in sync" in out) == (repo != "chock-cursor-plugins")
+    assert blocks(out) == list(check.PLUGINS)
