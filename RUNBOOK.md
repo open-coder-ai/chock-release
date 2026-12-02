@@ -117,6 +117,18 @@ chock depends on agentseam. PyPI rejects a direct-reference dependency
    `pyproject.toml` version with chock's pin, and check 6 compares it with the site's
    `data/agentseam-source/source.json`.
 
+Before "Adopt framework" (R-4), with E the engine commit the catalog will adopt, run:
+
+    python pins.py --engine E
+
+(`GITHUB_TOKEN` with read access is used when set.) It reads the `agentseam==X` pin in chock's `pyproject.toml` at E,
+then every other pin over the GitHub API: chock-catalog `requirements/framework.in` and `.txt`, each plugin repo's
+`.github/requirements/framework.txt`, and chock-site `requirements-build.{in,txt}`, `requirements-dev.{in,txt}` and
+`agentseam_version` in `data/agentseam-source/source.json`, all at `main` (`--catalog`, `--site` and `--plugins` take
+another ref). It prints one line per file (`OK`, `DIFFERS`, or `FAILED` with the reason: a missing file, no pin, or two
+versions) and exits 0 only when every line is OK. It edits nothing: fix a differing pin in its own repo, through that
+repo's normal PR, then run it again. `plugins.py publish` makes the same comparison for the plugin repos in its preflight.
+
 ## Plugin repos (D9 A2)
 
 The five per-policy repos (`chock-claude-plugins`, `-cursor-`, `-codex-`, `-copilot-`, `-devin-`) stay
@@ -134,6 +146,10 @@ each repo and both versions; the requirements files are updated in the plugin re
 `generated_from.yaml`, and refuses if that file names another catalog or engine commit. `--only <repo>`
 (repeatable) re-runs part of the five after a failure. `verify` regenerates from the catalog's `main`, so the
 catalog commit must be its head (the command refuses when it is not: the catalog is merge-first).
+
+The five repos run at the same time. Each repo's output is held and printed as one block, in the order above,
+whatever order they finish in; the closing `FAILED:` line names every repo that failed, and a repo whose
+`publish.yml` failed never gets `generated-only.yml`.
 
 `--dry-run` dispatches `publish.yml` with `dry_run=true` (it builds and prints the diff, pushes nothing) and
 skips the verify and provenance steps. An agent runs `--dry-run` only; a real run publishes, so it is the owner's.

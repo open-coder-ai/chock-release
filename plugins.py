@@ -9,10 +9,12 @@ For the catalog commit and the engine commit a release is built from:
      and the catalog commit's `.framework-ref` is the engine commit (the repos build with the declared framework).
      Also refuses, before dispatching anything, when a plugin repo's `.github/requirements/framework.txt`
      pins an agentseam version other than the one the engine commit's pyproject.toml requires (`agentseam==X`;
+     pins.py applies the same rule to the whole train;
      a direct `@ git+` reference is a refusal too): the build would crash. It prints repo and both versions.
      It does not edit the plugin repos' requirements.
-  2. Dispatches `publish.yml` in each plugin repo on `main` (catalog_ref = the catalog sha,
-     framework_ref = auto, dry_run as given) and waits for that run to finish green.
+  2. Runs steps 2 to 4 for the five repos at the same time, printing one block per repo in check.PLUGINS order,
+     whatever order they finish in. Per repo, it dispatches `publish.yml` on `main`
+     (catalog_ref = the catalog sha, framework_ref = auto, dry_run as given) and waits for that run to finish green.
   3. Real run only: dispatches `generated-only.yml` on `main` and waits for its `verify` job
      (the push the publish job makes with the built-in token starts no workflow, so nothing
      else would run it).
@@ -26,6 +28,7 @@ A real run publishes; it is the owner's. An agent runs --dry-run only.
 
 --only <repo> (repeatable) covers part of the five; a name that is not a plugin repo is a usage error.
 One repo failing does not stop the others (a re-run publishes nothing twice: "No change to publish").
+The FAILED line names every failed repo.
 
 `verify` regenerates from the catalog's `main`, so it is only green when the catalog commit is the
 head of the catalog's `main`; the command refuses when it is not (the catalog is merge-first).
@@ -38,28 +41,27 @@ from __future__ import annotations
 
 import argparse
 import base64
+import io
 import os
-import re
 import sys
 import time
-import tomllib
 import urllib.parse
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 
 import check
+import pins
 
 PUBLISH = "publish.yml"
 VERIFY = "generated-only.yml"
 VERIFY_JOB = "verify"
-FRAMEWORK_LOCK = ".github/requirements/framework.txt"
-LOCK_AGENTSEAM = re.compile(r"^\s*agentseam\s*(?:\[[^\]]*\])?\s*==\s*([0-9A-Za-z.+!*-]+)", re.IGNORECASE | re.MULTILINE)
+FRAMEWORK_LOCK = pins.PLUGIN_LOCK
 BRANCH = "main"
 POLL_SECONDS = 15
 TIMEOUT_SECONDS = 45 * 60
 
 
-class Refused(Exception):
-    """The command stops: nothing it printed after this point is true."""
+Refused = pins.Refused  # one exception type for the shared engine and requirements readers
 
 
 class Plugins:
@@ -124,34 +126,7 @@ class Plugins:
 
     def engine_agentseam(self) -> str:
         """The agentseam version the engine commit's pyproject.toml pins with `==`."""
-        text = self.file(check.ENGINE, "pyproject.toml", self.engine)
-        if text is None:
-            raise Refused(f"{check.ENGINE}: no pyproject.toml at {self.engine}")
-        try:
-            project = tomllib.loads(text)["project"]
-        except (tomllib.TOMLDecodeError, KeyError, TypeError):
-            raise Refused(f"{check.ENGINE}: pyproject.toml at {self.engine} has no [project] table") from None
-        deps: list[object] = list(project.get("dependencies") or [])
-        for group in (project.get("optional-dependencies") or {}).values():
-            deps.extend(group or [])
-        pins: set[str] = set()
-        for dep in deps:
-            if not isinstance(dep, str) or check.canonical_name(dep) != check.AGENTSEAM:
-                continue
-            if check.DIRECT_REF.match(dep):
-                raise Refused(
-                    f"{check.ENGINE} {self.engine[:12]} requires {dep!r}, a direct reference: "
-                    "release-week check 3 refuses it, and PyPI rejects it; pin agentseam==<version> first"
-                )
-            m = check.AGENTSEAM_PIN.match(dep)
-            if m is None:
-                raise Refused(f"{check.ENGINE} {self.engine[:12]} requires {dep!r}, which is not agentseam==<version>")
-            pins.add(m.group(1))
-        if len(pins) != 1:
-            raise Refused(
-                f"{check.ENGINE} {self.engine[:12]} pins agentseam to {sorted(pins) or 'nothing'}, not one version"
-            )
-        return pins.pop()
+        return pins.engine_agentseam(self.gh, self.engine)
 
     def agentseam_pins(self) -> None:
         """Every plugin repo hash-pins the agentseam version the engine needs, else its build crashes."""
@@ -162,7 +137,7 @@ class Plugins:
             if text is None:
                 problems.append(f"{repo}: no {FRAMEWORK_LOCK} on {BRANCH}")
                 continue
-            found = sorted(set(LOCK_AGENTSEAM.findall(text)))
+            found = pins.requirement_versions(text)
             if found != [want]:
                 problems.append(
                     f"{repo}: {FRAMEWORK_LOCK} pins agentseam {', '.join(found) or 'nothing'}, "
@@ -212,9 +187,9 @@ class Plugins:
                 raise Refused(f"{repo}: {workflow} run {run_id} still {run.get('status')} after {self.timeout:.0f}s")
             self.sleep(POLL_SECONDS)
 
-    def run_workflow(self, repo: str, workflow: str, inputs: dict[str, str]) -> dict:
+    def run_workflow(self, repo: str, workflow: str, inputs: dict[str, str], out: Callable[[str], None]) -> dict:
         run_id = self.dispatch(repo, workflow, inputs)
-        self.out(f"{repo}: {workflow} run {run_id} dispatched")
+        out(f"{repo}: {workflow} run {run_id} dispatched")
         run = self.wait(repo, run_id, workflow)
         if run.get("conclusion") != "success":
             raise Refused(f"{repo}: {workflow} run {run_id} concluded {run.get('conclusion')!r}")
@@ -235,7 +210,7 @@ class Plugins:
             raise Refused(f"{repo}: no {BRANCH} branch")
         return sha
 
-    def provenance_of(self, repo: str, head: str) -> None:
+    def provenance_of(self, repo: str, head: str, out: Callable[[str], None]) -> None:
         data = self.get(repo, f"/contents/{check.PLUGIN_PROVENANCE_FILE}?ref={head}")
         if not isinstance(data, dict) or data.get("encoding") != "base64":
             raise Refused(f"{repo}: no {check.PLUGIN_PROVENANCE_FILE} at {head}")
@@ -243,25 +218,40 @@ class Plugins:
         got = check.plugin_provenance(text)
         if got is None:
             raise Refused(f"{repo}: {check.PLUGIN_PROVENANCE_FILE} at {head} names no catalog and engine commit")
-        self.out(f"{repo}: {BRANCH} is now {head}")
-        self.out(f"{repo}: {check.PLUGIN_PROVENANCE_FILE}: catalog {got[0]}, framework {got[1]}")
+        out(f"{repo}: {BRANCH} is now {head}")
+        out(f"{repo}: {check.PLUGIN_PROVENANCE_FILE}: catalog {got[0]}, framework {got[1]}")
         for label, have, want in (("catalog", got[0], self.catalog), ("framework", got[1], self.engine)):
             if have != want:
                 raise Refused(f"{repo}: {check.PLUGIN_PROVENANCE_FILE} names {label} {have!r}, not {want}")
 
-    def sync(self, repo: str) -> None:
+    def sync(self, repo: str, out: Callable[[str], None]) -> None:
         self.run_workflow(
             repo,
             PUBLISH,
             {"catalog_ref": self.catalog, "framework_ref": "auto", "dry_run": "true" if self.dry_run else "false"},
+            out,
         )
         if self.dry_run:
-            self.out(f"{repo}: dry run built green, nothing pushed ({VERIFY} and provenance skipped)")
+            out(f"{repo}: dry run built green, nothing pushed ({VERIFY} and provenance skipped)")
             return
-        run = self.run_workflow(repo, VERIFY, {})
+        run = self.run_workflow(repo, VERIFY, {}, out)
         self.verify_job(repo, run)
-        self.provenance_of(repo, self.head(repo))
-        self.out(f"{repo}: in sync with catalog {self.catalog[:12]} and engine {self.engine[:12]}")
+        self.provenance_of(repo, self.head(repo), out)
+        out(f"{repo}: in sync with catalog {self.catalog[:12]} and engine {self.engine[:12]}")
+
+    def sync_buffered(self, repo: str) -> tuple[str, bool]:
+        """sync(repo) with its output held back: the repo's whole block, and whether it succeeded."""
+        buf = io.StringIO()
+
+        def out(line: str) -> None:
+            buf.write(line + "\n")
+
+        try:
+            self.sync(repo, out)
+        except Refused as exc:
+            out(f"REFUSED: {exc}")
+            return buf.getvalue(), False
+        return buf.getvalue(), True
 
     def publish(self) -> int:
         try:
@@ -269,17 +259,22 @@ class Plugins:
         except Refused as exc:
             self.out(f"REFUSED: {exc}")
             return 1
+        repos = self.repos()
         self.out(
-            f"{'Dry run: ' if self.dry_run else ''}publish {len(self.repos())} plugin repo(s) from catalog "
+            f"{'Dry run: ' if self.dry_run else ''}publish {len(repos)} plugin repo(s) from catalog "
             f"{self.catalog} and engine {self.engine}"
         )
         failed: list[str] = []
-        for repo in self.repos():
-            try:
-                self.sync(repo)
-            except Refused as exc:
-                self.out(f"REFUSED: {exc}")
-                failed.append(repo)
+        # One thread per repo; each repo's output is a block, printed in check.PLUGINS order as soon as that
+        # repo and every repo before it have finished. check.GitHub keeps no per-call state, so the repos share it.
+        with ThreadPoolExecutor(max_workers=max(1, len(repos))) as pool:
+            futures = [(repo, pool.submit(self.sync_buffered, repo)) for repo in repos]
+            for repo, future in futures:
+                block, ok = future.result()
+                for line in block.splitlines():
+                    self.out(line)
+                if not ok:
+                    failed.append(repo)
         if failed:
             self.out(f"FAILED: {', '.join(failed)}; the others are done. Fix the cause and re-run with --only")
             return 1
