@@ -1,0 +1,23 @@
+# Release manifest for chock 1.4.0 (org-plan plan/release-1.4.0.md, release train R-8). Each commit is the head of its
+# repo's main, read by the orchestrator on 2026-12-15:
+# - E chock#429 merge (1.4.0 version bump; the engine behind doctor --since and the eval state-field fix);
+# - C chock-catalog#403 merge (CAT-S2 site wording; VERSION 1.4.0, .framework-ref = E from #400 and the adoption #402);
+# - P the plugins publish of C + E: generated_from.yaml = C + E; "OK: every plugin repo is published and verified";
+# - S chock-site#118 (version 1.4.0, .framework-ref = E, .catalog-ref = C, source_url dropped from site.json);
+# - Q chock-quickstart#26 and X chock-example#29: the README pins E (check job green, no R2 sync needed for Q);
+# - A agentseam main e7f65a0 (version 0.5.0, unchanged since 1.3); its one red check is a Dependabot pip update run, not a test.
+# The owner commits it to chock-release as releases/1.4.0.yaml with owner-release.ps1 -Step R4 -Version 1.4.0.
+version: 1.4.0
+repos:
+  chock:                 {commit: "22c9da556d6f287c6a68597b2f83e36ca3fe7cc4"}
+  chock-catalog:         {commit: "aae2989c4412edda4a053cc71470fe5a00274bed"}
+  chock-claude-plugins:  {commit: "50d0523999833b5295a77b5936aa39e44237520d"}
+  chock-cursor-plugins:  {commit: "848ed0cede75e88c0a98cf31abec8e6fd4ca4353"}
+  chock-codex-plugins:   {commit: "5c4748fd22647e2eb63e425e1f027feccc4b2131"}
+  chock-copilot-plugins: {commit: "3781d84fae46a961c2853c3f759d941561d33565"}
+  chock-devin-plugins:   {commit: "6bb6246d63a9c2dfa089bf466249c33d1bca87d1"}
+  chock-site:            {commit: "4d7c8e03fec5cc9c679fdbf94370b5e14ac9af1a"}
+  chock-quickstart:      {commit: "efbcbc9d853f613628dc3888ff8bf67d5b22310a"}
+  chock-example:         {commit: "5dd1cd699d713c03eefde10044adb1e7122595c2"}
+inputs:
+  agentseam:             {commit: "e7f65a0da835576f1b3f302bf561eafc9c9a8849"}   # agentseam main (version 0.5.0); not tagged
