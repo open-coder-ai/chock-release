@@ -38,6 +38,25 @@ jobs:
         # --offline: audit the workflow files only, with no token and no network.
         run: zizmor --offline --min-severity low .github/workflows
 
+  test-windows:
+    # The owner runs these tools on Windows, so the same pinned pytest step runs there.
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7
+        with:
+          python-version: "3.12"
+      - name: Install pinned tools
+        run: pip install --require-hashes -r requirements/ci.txt
+      - name: pytest
+        # -rs lists every skipped test with its reason.
+        run: python -m pytest -q -rs
+
   actionlint:
     runs-on: ubuntu-latest
     timeout-minutes: 10
