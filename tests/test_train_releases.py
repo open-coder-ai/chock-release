@@ -13,6 +13,7 @@ from conftest import ROOT, VERSION, World, sha
 
 TAG = f"v{VERSION}"
 ALL = set(check.TRAIN)
+OURS = ALL - {check.ENGINE}  # chock's own release workflow makes the engine's release
 
 
 class Releases(World):
@@ -71,9 +72,9 @@ def posted(world) -> dict[str, dict]:
     return {path.split("/")[3]: body for _, path, body in world.writes}
 
 
-def test_creates_one_release_for_every_train_repo(tmp_path, train, capsys):
+def test_creates_one_release_for_every_train_repo_but_the_engine(tmp_path, train, capsys):
     assert releases(tmp_path, train) == 0
-    assert set(posted(train)) == ALL and len(train.writes) == len(ALL)
+    assert set(posted(train)) == OURS and len(train.writes) == len(OURS)
     assert all(m == "POST" and p.endswith("/releases") for m, p, _ in train.writes)
     body = posted(train)["chock-site"]
     assert body["tag_name"] == TAG and body["name"] == f"chock-site {TAG}"
@@ -89,14 +90,39 @@ def test_a_second_run_creates_nothing(tmp_path, train, capsys):
     capsys.readouterr()
     assert releases(tmp_path, train) == 0
     assert train.writes == []
-    assert capsys.readouterr().out.count("already exists, left alone") == len(ALL)
+    assert capsys.readouterr().out.count("already exists, left alone") == len(OURS)
+
+
+@pytest.mark.parametrize("existing", [[], [{"tag_name": TAG, "draft": False}], [{"tag_name": TAG, "draft": True}]])
+def test_the_engine_is_never_posted_to(tmp_path, train, capsys, existing):
+    train.releases[check.ENGINE] = list(existing)
+    train.errors[f"/repos/open-coder-ai/{check.ENGINE}/releases"] = "a real run does not read it"
+    assert releases(tmp_path, train) == 0
+    assert set(posted(train)) == OURS
+    assert f"{check.ENGINE}: not handled here, its own release workflow makes that release\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("existing", "said"),
+    [
+        ([], "none yet"),
+        ([{"tag_name": TAG, "draft": False}], "one exists"),
+        ([{"tag_name": TAG, "draft": True}], "a draft exists"),
+    ],
+)
+def test_dry_run_says_whether_the_engine_has_a_release(tmp_path, train, capsys, existing, said):
+    train.releases[check.ENGINE] = existing
+    assert releases(tmp_path, train, "--dry-run") == 0
+    assert train.writes == []
+    line = f"{check.ENGINE}: not handled here, its own release workflow makes that release ({TAG}: {said})\n"
+    assert line in capsys.readouterr().out
 
 
 def test_an_existing_release_is_left_alone(tmp_path, train, capsys):
-    train.releases["chock"] = [{"tag_name": TAG, "draft": False}]
+    train.releases["chock-site"] = [{"tag_name": TAG, "draft": False}]
     assert releases(tmp_path, train) == 0
-    assert set(posted(train)) == ALL - {"chock"}
-    assert f"chock: {TAG} release already exists, left alone" in capsys.readouterr().out
+    assert set(posted(train)) == OURS - {"chock-site"}
+    assert f"chock-site: {TAG} release already exists, left alone" in capsys.readouterr().out
 
 
 def test_a_draft_is_left_alone_and_named(tmp_path, train, capsys):
@@ -108,32 +134,32 @@ def test_a_draft_is_left_alone_and_named(tmp_path, train, capsys):
 
 def test_an_existing_release_on_a_later_page_is_found(tmp_path, train):
     old = [{"tag_name": f"v0.0.{n}", "draft": False} for n in range(100)]
-    train.releases["chock"] = [*old, {"tag_name": TAG, "draft": False}]
+    train.releases["chock-site"] = [*old, {"tag_name": TAG, "draft": False}]
     assert releases(tmp_path, train) == 0
-    assert "chock" not in posted(train)
+    assert "chock-site" not in posted(train)
 
 
 def test_a_refused_create_is_reported_and_the_rest_are_still_made(tmp_path, train, capsys):
     train.refuse_post = {"chock-codex-plugins"}
     assert releases(tmp_path, train) == 1
-    assert set(posted(train)) == ALL
+    assert set(posted(train)) == OURS
     assert all(m == "POST" and p.endswith("/releases") for m, p, _ in train.writes)  # no tag moved or deleted
     captured = capsys.readouterr()
     assert "chock-codex-plugins: FAILED:" in captured.err and "HTTP 403" in captured.err
-    assert f"releases: 1 of {len(ALL)} failed: chock-codex-plugins" in captured.err
+    assert "releases: failed for chock-codex-plugins" in captured.err
     assert f"chock-example: {TAG} release created" in captured.out
 
 
 def test_a_release_made_by_someone_else_meanwhile_is_not_a_failure(tmp_path, train, capsys):
-    train.appear_on_post = {"chock"}
+    train.appear_on_post = {"chock-catalog"}
     assert releases(tmp_path, train) == 0
-    assert f"chock: {TAG} release already exists, left alone" in capsys.readouterr().out
+    assert f"chock-catalog: {TAG} release already exists, left alone" in capsys.readouterr().out
 
 
 def test_an_unreadable_release_list_creates_nothing_for_that_repo(tmp_path, train, capsys):
     train.errors["/repos/open-coder-ai/chock-site/releases"] = "GET releases: HTTP 500"
     assert releases(tmp_path, train) == 1
-    assert set(posted(train)) == ALL - {"chock-site"}
+    assert set(posted(train)) == OURS - {"chock-site"}
     assert "chock-site: FAILED: GET releases: HTTP 500" in capsys.readouterr().err
 
 
@@ -161,12 +187,12 @@ def test_a_tag_at_another_commit_refuses_before_any_write(tmp_path, train):
 
 def test_dry_run_lists_what_it_would_create_and_writes_nothing(tmp_path, train, capsys):
     train.tags.clear()  # before the release: nothing is tagged yet
-    train.releases["chock"] = [{"tag_name": TAG, "draft": False}]
+    train.releases["chock-site"] = [{"tag_name": TAG, "draft": False}]
     assert releases(tmp_path, train, "--dry-run") == 0
     assert train.writes == []
     out = capsys.readouterr().out
-    assert f"chock: {TAG} release already exists, left alone" in out
-    for repo in ALL - {"chock"}:
+    assert f"chock-site: {TAG} release already exists, left alone" in out
+    for repo in OURS - {"chock-site"}:
         assert f"{repo}: {TAG} release would be created" in out
 
 

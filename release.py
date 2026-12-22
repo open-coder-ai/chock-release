@@ -16,8 +16,9 @@ owner's approval.
   site     Move chock-site's `release` branch to the manifest commit (fast-forward only).
   verify   Fetch <site>/version.json and refuse unless it reports the manifest's facts.
   summary  Print the release summary (manifest, tags, PyPI URL, site URL) as Markdown.
-  releases Create one GitHub release per train repo for its v<version> tag (leaves one that
-           exists; never creates, moves or deletes a tag). --dry-run only lists them.
+  releases Create one GitHub release per train repo but chock (its own workflow does that) for
+           its v<version> tag. Leaves one that exists; never creates, moves or deletes a tag.
+           --dry-run only lists them.
 
 Credentials come only from the environment (GITHUB_TOKEN, a chock-release-bot app
 token). They are never printed, and the build's subprocesses run without any variable
@@ -301,25 +302,38 @@ def create_release(gh: GitHubWriter, manifest: check.Manifest, repo: str, tagged
     try:
         gh.send("POST", f"/repos/{check.OWNER}/{repo}/releases", release_body(manifest, repo))
     except check.GitHubError:
-        if find_release(gh, repo, tag) != "release":  # chock's own tag run can get there first
+        if find_release(gh, repo, tag) != "release":  # someone else can get there first
             raise
         return f"{tag} release already exists, left alone"
     return f"{tag} release created"
 
 
+def engine_release(gh: GitHubWriter, manifest: check.Manifest, dry_run: bool) -> str:
+    """The engine's line. Its own release workflow writes that release, with the CHANGELOG notes, after PyPI
+    and its binaries; one made here first would keep these short notes instead."""
+    said = "not handled here, its own release workflow makes that release"
+    if not dry_run:
+        return said
+    tag = f"v{manifest.version}"
+    found = find_release(gh, check.ENGINE, tag)
+    state = {"release": "one exists", "draft": "a draft exists", None: "none yet"}[found]
+    return f"{said} ({tag}: {state})"
+
+
 def step_releases(gh: GitHubWriter, manifest: check.Manifest, result: check.Result, dry_run: bool) -> None:
-    """One release per train repo. A failure is reported and the other repos still run."""
+    """One release per train repo but the engine. A failure is reported and the other repos still run."""
     failed = []
     for repo, _commit, state in result.tags:
         try:
-            print(f"{repo}: {create_release(gh, manifest, repo, state == 'exists', dry_run)}")
+            if repo == check.ENGINE:
+                print(f"{repo}: {engine_release(gh, manifest, dry_run)}")
+            else:
+                print(f"{repo}: {create_release(gh, manifest, repo, state == 'exists', dry_run)}")
         except check.GitHubError as exc:
             print(f"{repo}: FAILED: {exc}", file=sys.stderr)
             failed.append(repo)
     if failed:
-        raise check.GitHubError(
-            f"releases: {len(failed)} of {len(result.tags)} failed: {', '.join(failed)}; no tag was moved or deleted"
-        )
+        raise check.GitHubError(f"releases: failed for {', '.join(failed)}; no tag was moved or deleted")
 
 
 def step_summary(manifest_path: Path, manifest: check.Manifest, site: str) -> str:

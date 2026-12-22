@@ -290,8 +290,9 @@ PR (`releases/X.Y.Z.yaml`) naming the commits that reached `main`.
    build, each tag it would create, the PyPI wait, the `release` branch move, the site
    check and the GitHub release. Nothing changes.
 5. It then lists each train repo's release (`release.py releases --dry-run`): `would be
-   created` or `already exists, left alone`. The job's token cannot see a draft in
-   another repo, so a draft reads as `would be created` here.
+   created` or `already exists, left alone`, and for `chock`, which its own workflow
+   releases, whether one exists. The job's token cannot see a draft in another repo, so a
+   draft reads as none here.
 
 Locally, the same two commands: `pip install --require-hashes -r requirements/release.txt`,
 then `python check.py releases/X.Y.Z.yaml --version X.Y.Z --plan` and
@@ -324,10 +325,11 @@ network access to PyPI for chock's build backend.
      the manifest's version, engine and catalog.
    - `release.py summary`: writes the summary (tags, inputs, PyPI URL, site URL, the
      manifest) to the job summary.
-   - `release.py releases`: creates one GitHub release `vX.Y.Z` in each train repo for the
-     tag made above, with short notes (the commit and the PyPI link). A repo that has the
-     release, chock's own workflow's included, is left alone; so is a draft, which is
-     printed for you to publish by hand. It never creates, moves or deletes a tag. A repo
+   - `release.py releases`: creates one GitHub release `vX.Y.Z` for the tag made above, with
+     short notes (the commit and the PyPI link), in each train repo except `chock`. The
+     engine is not handled here at all: chock's own `release.yml` makes its release, with
+     the CHANGELOG notes and the binaries. A repo that has the release is left alone; so is
+     a draft, which is printed for you to publish by hand. It never creates, moves or deletes a tag. A repo
      that refuses is printed as `FAILED`, the others are still made, and the job fails, so
      step 4 waits; re-run the workflow once the cause is fixed. It uses the same app token
      (Contents write); nothing more is granted.
