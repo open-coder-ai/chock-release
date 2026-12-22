@@ -16,6 +16,9 @@ owner's approval.
   site     Move chock-site's `release` branch to the manifest commit (fast-forward only).
   verify   Fetch <site>/version.json and refuse unless it reports the manifest's facts.
   summary  Print the release summary (manifest, tags, PyPI URL, site URL) as Markdown.
+  releases Create one GitHub release per train repo but chock (its own workflow does that) for
+           its v<version> tag. Leaves one that exists; never creates, moves or deletes a tag.
+           --dry-run only lists them.
 
 Credentials come only from the environment (GITHUB_TOKEN, a chock-release-bot app
 token). They are never printed, and the build's subprocesses run without any variable
@@ -259,6 +262,80 @@ def step_verify(manifest: check.Manifest, site: str, timeout_s: int, interval_s:
         time.sleep(interval_s)
 
 
+def find_release(gh: GitHubWriter, repo: str, tag: str) -> str | None:
+    """What <repo> has for <tag>: release, draft or None. Listed, because get-by-tag never returns a draft."""
+    found = None
+    page = 1
+    while True:
+        batch = gh.get(f"/repos/{check.OWNER}/{repo}/releases?per_page=100&page={page}")
+        if not isinstance(batch, list) or not all(isinstance(r, dict) for r in batch):
+            raise check.GitHubError("cannot read its releases")
+        for entry in batch:
+            if entry.get("tag_name") == tag:
+                if not entry.get("draft"):
+                    return "release"
+                found = "draft"
+        if len(batch) < 100:
+            return found
+        page += 1
+
+
+def release_body(manifest: check.Manifest, repo: str) -> dict:
+    v = manifest.version
+    notes = f"Part of chock v{v}, at commit {manifest.repos[repo]}.\n\nPyPI: https://pypi.org/project/chock/{v}/\n"
+    # No target_commitish: the tag exists, and GitHub may demand the workflows permission for one.
+    return {"tag_name": f"v{v}", "name": f"{repo} v{v}", "body": notes}
+
+
+def create_release(gh: GitHubWriter, manifest: check.Manifest, repo: str, tagged: bool, dry_run: bool) -> str:
+    """What happened to <repo>'s release, or what would in a dry run."""
+    tag = f"v{manifest.version}"
+    found = find_release(gh, repo, tag)
+    if found == "release":
+        return f"{tag} release already exists, left alone"
+    if found == "draft":
+        return f"{tag} release exists only as a draft, left alone (publish it by hand)"
+    if dry_run:
+        return f"{tag} release would be created"
+    if not tagged:  # GitHub would make the missing tag itself, at the default branch head
+        raise check.GitHubError(f"no tag {tag}, so no release was created")
+    try:
+        gh.send("POST", f"/repos/{check.OWNER}/{repo}/releases", release_body(manifest, repo))
+    except check.GitHubError:
+        if find_release(gh, repo, tag) != "release":  # someone else can get there first
+            raise
+        return f"{tag} release already exists, left alone"
+    return f"{tag} release created"
+
+
+def engine_release(gh: GitHubWriter, manifest: check.Manifest, dry_run: bool) -> str:
+    """The engine's line. Its own release workflow writes that release, with the CHANGELOG notes, after PyPI
+    and its binaries; one made here first would keep these short notes instead."""
+    said = "not handled here, its own release workflow makes that release"
+    if not dry_run:
+        return said
+    tag = f"v{manifest.version}"
+    found = find_release(gh, check.ENGINE, tag)
+    state = {"release": "one exists", "draft": "a draft exists", None: "none yet"}[found]
+    return f"{said} ({tag}: {state})"
+
+
+def step_releases(gh: GitHubWriter, manifest: check.Manifest, result: check.Result, dry_run: bool) -> None:
+    """One release per train repo but the engine. A failure is reported and the other repos still run."""
+    failed = []
+    for repo, _commit, state in result.tags:
+        try:
+            if repo == check.ENGINE:
+                print(f"{repo}: {engine_release(gh, manifest, dry_run)}")
+            else:
+                print(f"{repo}: {create_release(gh, manifest, repo, state == 'exists', dry_run)}")
+        except check.GitHubError as exc:
+            print(f"{repo}: FAILED: {exc}", file=sys.stderr)
+            failed.append(repo)
+    if failed:
+        raise check.GitHubError(f"releases: failed for {', '.join(failed)}; no tag was moved or deleted")
+
+
 def step_summary(manifest_path: Path, manifest: check.Manifest, site: str) -> str:
     v = manifest.version
     lines = [f"# chock v{v}", "", "## Tags", ""]
@@ -283,12 +360,15 @@ def step_summary(manifest_path: Path, manifest: check.Manifest, site: str) -> st
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("step", choices=["build", "tag", "pypi", "site", "verify", "summary"])
+    parser.add_argument("step", choices=["build", "tag", "pypi", "site", "verify", "summary", "releases"])
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--version", dest="expect_version", required=True)
     parser.add_argument("--site", default=DEFAULT_SITE)
     parser.add_argument("--timeout", type=int, default=1800, help="seconds to wait (pypi, verify)")
+    parser.add_argument("--dry-run", action="store_true", help="releases only: list, write nothing")
     args = parser.parse_args(argv)
+    if args.dry_run and args.step != "releases":
+        parser.error("--dry-run is for the releases step; every other writing step would write")
 
     if check.looks_like_candidate(args.manifest):
         print(
@@ -315,6 +395,8 @@ def main(argv: list[str] | None = None) -> int:
             step_site(gh, manifest)
         elif args.step == "verify":
             step_verify(manifest, args.site, args.timeout)
+        elif args.step == "releases":
+            step_releases(gh, manifest, result, args.dry_run)
         else:
             print(step_summary(args.manifest, manifest, args.site))
     except check.GitHubError as exc:

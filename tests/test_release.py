@@ -16,7 +16,7 @@ import check
 import release
 from conftest import VERSION, World, sha
 
-STEPS = ("build", "tag", "site", "pypi", "verify", "summary")
+STEPS = ("build", "tag", "site", "pypi", "verify", "summary", "releases")
 
 
 class Writer(World):
