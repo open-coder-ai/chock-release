@@ -59,6 +59,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python release.py build "releases/${VERSION}.yaml" --version "$VERSION"
+      - name: List the train repo releases a real run would create
+        # Reads only. This token cannot see a draft in another repo, so one reads as "would be created".
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python release.py releases "releases/${VERSION}.yaml" --version "$VERSION" --dry-run
 
   release:
     name: Release (tags, PyPI, site)
@@ -118,6 +123,11 @@ jobs:
           name: release-summary
           path: summary.md
           retention-days: 90
+      # Last, so a release that cannot be made holds back neither PyPI nor the site.
+      - name: One GitHub release per train repo
+        env:
+          GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+        run: python release.py releases "releases/${VERSION}.yaml" --version "$VERSION"
 
   publish-summary:
     name: "Step 6: GitHub release in chock-release"

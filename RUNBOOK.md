@@ -16,7 +16,7 @@ create the environment, the app or its secrets.
 | `check.py` | The consistency check (checks 1–9 below). Lists every mismatch, then exits 1. `--candidate <file>` runs it against the `rc` heads. |
 | `rc.py` | Assembles, pins, opens the rc draft PRs of, and reports on the `rc` branches of a candidate (see "Candidate"). |
 | `candidates/<version>-rc.<n>.yaml` | A candidate: the PR numbers to merge into each repo's `rc`. Not a manifest; `release.py` refuses it. |
-| `release.py` | The dry-run build (step 1) and release steps 2–6. Each step re-runs the check before it does anything. |
+| `release.py` | The dry-run build (step 1), release steps 2–6 and the train repo releases. Each step re-runs the check before it does anything. |
 | `.github/workflows/release.yml` | `workflow_dispatch` with `version` and `dry_run` (default true). |
 
 The train: `chock`, `chock-catalog`, `chock-{claude,cursor,codex,copilot,devin}-plugins`,
@@ -289,6 +289,9 @@ PR (`releases/X.Y.Z.yaml`) naming the commits that reached `main`.
 4. On success it prints `OK`, the built files with their sha256, and the plan: the
    build, each tag it would create, the PyPI wait, the `release` branch move, the site
    check and the GitHub release. Nothing changes.
+5. It then lists each train repo's release (`release.py releases --dry-run`): `would be
+   created` or `already exists, left alone`. The job's token cannot see a draft in
+   another repo, so a draft reads as `would be created` here.
 
 Locally, the same two commands: `pip install --require-hashes -r requirements/release.txt`,
 then `python check.py releases/X.Y.Z.yaml --version X.Y.Z --plan` and
@@ -321,6 +324,13 @@ network access to PyPI for chock's build backend.
      the manifest's version, engine and catalog.
    - `release.py summary`: writes the summary (tags, inputs, PyPI URL, site URL, the
      manifest) to the job summary.
+   - `release.py releases`: creates one GitHub release `vX.Y.Z` in each train repo for the
+     tag made above, with short notes (the commit and the PyPI link). A repo that has the
+     release, chock's own workflow's included, is left alone; so is a draft, which is
+     printed for you to publish by hand. It never creates, moves or deletes a tag. A repo
+     that refuses is printed as `FAILED`, the others are still made, and the job fails, so
+     step 4 waits; re-run the workflow once the cause is fixed. It uses the same app token
+     (Contents write); nothing more is granted.
 4. `publish-summary` creates the GitHub release `vX.Y.Z` in chock-release with that
    summary. It runs only after the approved `release` job and uses only this
    repository's own token, so it asks for no second approval. If the release already
@@ -333,8 +343,8 @@ Every step re-runs the full check, check 2 included: the tag-triggered runs that
 ### Re-running after a partial failure
 
 Re-run the whole workflow with the same version. Tags already at the manifest commits
-pass checks 8 and 9 and are skipped, and a release summary that already exists is left
-alone. If the required workflow on a named commit has a newer failed run on the default
+pass checks 8 and 9 and are skipped, and a release that already exists, here or in a
+train repo, is left alone. If the required workflow on a named commit has a newer failed run on the default
 branch, check 2 refuses: find out why before going further, and if anything was
 published, go to Rollback.
 
