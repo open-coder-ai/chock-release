@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -21,8 +22,7 @@ OTHER = "b" * 40
 TAG_OBJECT = "c" * 40
 STEP = "Create the GitHub release, once"
 
-FAKE_GH = f"""#!{sys.executable}
-import json, os, sys
+FAKE_GH = """import json, os, sys
 args = sys.argv[1:]
 scenario = json.load(open(os.environ["GH_SCENARIO"]))
 with open(os.environ["GH_LOG"], "a") as log:
@@ -33,9 +33,9 @@ if args[:2] == ["release", "view"]:
 if args[:1] == ["api"]:
     reply = scenario["api"].get(args[1].split("/repos/")[-1].split("repos/")[-1], scenario["api"].get("*"))
     if reply is None:
-        reply = {{"status": 404}}
+        reply = {"status": 404}
     if reply["status"] != 200:
-        print(f"gh: error (HTTP {{reply['status']}})", file=sys.stderr)
+        print(f"gh: error (HTTP {reply['status']})", file=sys.stderr)
         sys.exit(1)
     print(json.dumps(reply["body"]))
     sys.exit(0)
@@ -51,17 +51,36 @@ def script() -> str:
     return next(s["run"] for s in steps if s.get("name") == STEP)
 
 
+def find_bash() -> str:
+    """The bash that ships with git when git carries one (Git for Windows), else the one on PATH.
+
+    A bare "bash" is not enough: Windows looks in System32 before PATH and finds WSL's launcher there.
+    """
+    exec_path = Path(subprocess.run(["git", "--exec-path"], capture_output=True, text=True, check=True).stdout.strip())
+    bundled = (parent / "bin" / "bash.exe" for parent in exec_path.parents)
+    bash = next((str(path) for path in bundled if path.is_file()), None) or shutil.which("bash")
+    assert bash, "no bash to run the workflow step with"
+    return bash
+
+
 def run_step(tmp_path: Path, api: dict) -> tuple[subprocess.CompletedProcess, list[str]]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    fake = tmp_path / "fake_gh.py"
+    fake.write_text(FAKE_GH, encoding="utf-8")
+    # `gh` is an sh wrapper, bytes so the line ending stays LF: every bash runs it, a Python shebang is not portable.
     gh = bin_dir / "gh"
-    gh.write_text(FAKE_GH, encoding="utf-8")
+    gh.write_bytes(f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "{fake.as_posix()}" "$@"\n'.encode())
     gh.chmod(0o755)
+    step = tmp_path / "step.sh"
+    step.write_bytes(script().encode())  # run as a file, as the runner does
     scenario = tmp_path / "scenario.json"
     scenario.write_text(json.dumps({"api": api}), encoding="utf-8")
     log = tmp_path / "gh.log"
     env = {
-        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        # Windows' Python does not start reliably without SYSTEMROOT; elsewhere it is unset.
+        **{key: os.environ[key] for key in ("SYSTEMROOT",) if key in os.environ},
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "GH_SCENARIO": str(scenario),
         "GH_LOG": str(log),
         "GH_REPO": "open-coder-ai/chock-release",
@@ -69,7 +88,7 @@ def run_step(tmp_path: Path, api: dict) -> tuple[subprocess.CompletedProcess, li
         "VERSION": "1.2.3",
     }
     proc = subprocess.run(  # noqa: S603
-        ["bash", "-e", "-o", "pipefail", "-c", script()],  # noqa: S607
+        [find_bash(), "-e", "-o", "pipefail", step.name],
         cwd=tmp_path,
         env=env,
         capture_output=True,
@@ -136,6 +155,7 @@ def test_annotated_tag_on_another_commit_is_refused(tmp_path):
     proc, calls = run_step(tmp_path, api)
     assert proc.returncode != 0
     assert not created(calls)
+    assert OTHER in proc.stderr
 
 
 def test_annotated_tag_that_cannot_be_read_is_refused(tmp_path):
@@ -143,9 +163,11 @@ def test_annotated_tag_that_cannot_be_read_is_refused(tmp_path):
     proc, calls = run_step(tmp_path, api)
     assert proc.returncode != 0
     assert not created(calls)
+    assert "could not read tag object" in proc.stderr
 
 
 def test_tag_pointing_at_a_tree_is_refused(tmp_path):
     proc, calls = run_step(tmp_path, {REF_PATH: ref("tree", TARGET)})
     assert proc.returncode != 0
     assert not created(calls)
+    assert "does not resolve to a commit" in proc.stderr

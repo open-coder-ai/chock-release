@@ -94,13 +94,18 @@ def read_sha(path: Path) -> str | None:
     return text if SHA_RE.fullmatch(text) else None
 
 
-def refuse_symlink(root: Path, path: Path) -> None:
-    """Refuse a write target that is a symlink or resolves outside the clone: a write would follow it."""
-    if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
-        raise Refused(f"{path.relative_to(root).as_posix()} is a symlink or resolves outside the clone; not writing it")
+def refuse_symlink(git: Git, root: Path, path: Path) -> None:
+    """Refuse a write target that is a symlink or resolves outside the clone: a write would follow it.
+
+    The index is asked too: a checkout without symlink support (core.symlinks=false) writes a plain file.
+    """
+    name = path.relative_to(root).as_posix()
+    linked = git.run(["ls-files", "--stage", "--", f":(literal){name}"], root).stdout.startswith("120000 ")
+    if linked or path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+        raise Refused(f"{name} is a symlink or resolves outside the clone; not writing it")
 
 
-def rewrite_engine_pins(site: Path, old_shas: set[str], new: str) -> list[str]:
+def rewrite_engine_pins(git: Git, site: Path, old_shas: set[str], new: str) -> list[str]:
     """Replace each old engine commit by `new` where the site hand-keeps a copy of the engine pin.
 
     Those copies are data/kinds/engine-commit.txt (the whole file) and the `"chock"` entry of the `pins`
@@ -110,7 +115,7 @@ def rewrite_engine_pins(site: Path, old_shas: set[str], new: str) -> list[str]:
     changed = []
     paths = [site / ENGINE_COMMIT_FILE, *sorted((site / ARCHITECTURE_DIR).glob("*.json"))]
     for path in paths:
-        refuse_symlink(site, path)
+        refuse_symlink(git, site, path)
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
@@ -430,9 +435,9 @@ class Rc:
                     sha for sha in (read_sha(dest / ENGINE_COMMIT_FILE), read_sha(dest / ".framework-ref")) if sha
                 }
                 for name, sha in want.items():
-                    refuse_symlink(dest, dest / name)
+                    refuse_symlink(git, dest, dest / name)
                     (dest / name).write_text(sha + "\n", encoding="utf-8")
-                copies = rewrite_engine_pins(dest, old_engine, heads[check.ENGINE])
+                copies = rewrite_engine_pins(git, dest, old_engine, heads[check.ENGINE])
                 git.run(["add", *want, *copies], dest)
                 if git.run(["diff", "--cached", "--quiet"], dest, ok=True).returncode == 0:
                     self.out(
