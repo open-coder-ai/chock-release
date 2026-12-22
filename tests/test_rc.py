@@ -734,7 +734,10 @@ def commit_symlink(remote, repo: str, ref: str, links: dict[str, str]) -> None:
     git("checkout", "--quiet", "-B", "tmp", "origin/main", cwd=work)
     for name, target in links.items():
         (work / name).unlink(missing_ok=True)
-        (work / name).symlink_to(target)
+        try:
+            (work / name).symlink_to(target)
+        except OSError as error:  # e.g. Windows without the privilege to create symlinks
+            pytest.skip(f"this machine cannot create a symlink: {error}")
     git("add", ".", cwd=work)
     git("commit", "--quiet", "-m", "links", cwd=work)
     git("push", "--quiet", "origin", f"HEAD:refs/heads/{ref}", cwd=work)
@@ -749,6 +752,28 @@ def test_pins_refuses_a_symlink_at_a_path_it_writes(remote, gh, tmp_path):
     r, lines = make(remote, gh, candidate())
     assert r.pins() == 1
     assert outside.read_text(encoding="utf-8") == "keep\n"
+    assert any("symlink" in e for e in lines.err), lines.err
+
+
+def test_pins_refuses_a_symlink_checked_out_as_a_plain_file(remote, gh, monkeypatch):
+    """With core.symlinks=false (usual for Git for Windows) the link is a plain file; only the index says it is one."""
+    remote.pr("chock", 1, {"one.txt": "1\n"})
+    make(remote, gh, candidate(chock=[1]))[0].assemble(reset=False)
+    work = remote.root / "work-plain-link"
+    git("clone", "--quiet", str(remote.path("chock-site")), str(work))
+    git("checkout", "--quiet", "-B", "tmp", "origin/main", cwd=work)
+    (work / "link-target").write_text("elsewhere", encoding="utf-8")
+    blob = git("hash-object", "-w", "link-target", cwd=work)
+    git("update-index", "--add", "--cacheinfo", f"120000,{blob},.framework-ref", cwd=work)
+    git("commit", "--quiet", "-m", "link", cwd=work)
+    git("push", "--quiet", "origin", "HEAD:refs/heads/rc", cwd=work)
+    before = remote.head("chock-site", "refs/heads/rc")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.symlinks")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "false")
+    r, lines = make(remote, gh, candidate())
+    assert r.pins() == 1
+    assert remote.head("chock-site", "refs/heads/rc") == before
     assert any("symlink" in e for e in lines.err), lines.err
 
 
