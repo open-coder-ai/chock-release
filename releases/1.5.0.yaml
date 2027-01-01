@@ -1,0 +1,24 @@
+# Release manifest for chock 1.5.0 (org-plan plan/release-1.5.0.md, release train T-9). Each commit is the head of its
+# repo's main, read by the orchestrator on 2027-01-01:
+# - E chock#461 merge (version 1.5.0; its content passed the live sessions in Copilot, Codex, Devin and Cursor);
+# - C chock-catalog#435 merge (VERSION 1.5.0, .framework-ref = E);
+# - P the plugins publish of C + E ("OK: every plugin repo is published and verified"), then one README merge in each
+#   (claude#25, cursor#25, codex#24, copilot#23, devin#18); generated_from.yaml = C + E;
+# - S chock-site#120 (version 1.5.0, .framework-ref = E, .catalog-ref = C);
+# - Q chock-quickstart#28 and X chock-example#31: the README pins E, synced by the owner;
+# - A agentseam v0.6.0 = its main. CI on main is green; the tag's extra Windows run has 4 red tests, reported to its lead.
+# The owner commits it to chock-release as releases/1.5.0.yaml with owner-release.ps1 -Step R4 -Version 1.5.0.
+version: 1.5.0
+repos:
+  chock:                 {commit: "8d18b8761351743b4839531fef9b17ed07ac1c00"}
+  chock-catalog:         {commit: "59c4c89b184af49c87d5121995b28af164fb1f80"}
+  chock-claude-plugins:  {commit: "d2d95af189db58bb6906a2903ca67c7c56392caa"}
+  chock-cursor-plugins:  {commit: "4c2c66a9ab814c8cfe024ad02b40cd51455fb7d8"}
+  chock-codex-plugins:   {commit: "12743eb8c73f675d435da253a4a9cef5527a0206"}
+  chock-copilot-plugins: {commit: "251c20c19f7866630bab9f72f882725927d0f9a0"}
+  chock-devin-plugins:   {commit: "69c988efd1bd6dedc2593c1baa76cb66d13f31ee"}
+  chock-site:            {commit: "b10102300d4c8cb640d0ec9067d4367513c17c38"}
+  chock-quickstart:      {commit: "da36ebb702f6c41b470bbbdfea1e17aa0aaca686"}
+  chock-example:         {commit: "bb5e38e70e49cd21bd59cbeb155fcd5e81d80404"}
+inputs:
+  agentseam:             {commit: "fb2ca9e96de30f290cdc2d94cd48f8e5573a6cbf"}   # agentseam v0.6.0; not tagged by this release
